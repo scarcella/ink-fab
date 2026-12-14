@@ -38,6 +38,7 @@ export function math(): InkFabPlugin {
     scans: [
       {
         pattern: /\$\$([\s\S]+?)\$\$/g,
+        multiline: true,
         render: (m) => {
           const content = m[1].trim();
           if (!content) return null;

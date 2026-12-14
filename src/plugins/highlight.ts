@@ -1,7 +1,23 @@
 import { WidgetType } from '@codemirror/view';
-import hljs from 'highlight.js';
+import type { HLJSApi } from 'highlight.js';
 import type { InkFabPlugin } from './types';
 import { blockShell } from './lib/block-shell';
+import { HLJS_LANGUAGES } from './lib/hljs-languages';
+
+// highlight.js (~1MB) loads the first time a code block is shown, not at
+// startup. Until then a block shows as plain monospace text, then colours in.
+let hljs: HLJSApi | null = null;
+let loading: Promise<HLJSApi> | null = null;
+const loadHljs = () =>
+  (loading ??= import('highlight.js').then((m) => (hljs = m.default)));
+
+function colour(code: HTMLElement, source: string, lang: string, lib: HLJSApi) {
+  try {
+    code.innerHTML = lib.highlight(source, { language: lang, ignoreIllegals: true }).value;
+  } catch {
+    code.textContent = source;
+  }
+}
 
 // Fenced code in any language highlight.js knows renders as a highlighted
 // card when the caret is outside the fence.
@@ -24,14 +40,9 @@ class HighlightedCodeWidget extends WidgetType {
     const pre = document.createElement('pre');
     const code = document.createElement('code');
     code.className = `hljs language-${this.lang}`;
-    try {
-      const { value } = hljs.getLanguage(this.lang)
-        ? hljs.highlight(this.source, { language: this.lang, ignoreIllegals: true })
-        : hljs.highlightAuto(this.source);
-      code.innerHTML = value;
-    } catch {
-      code.textContent = this.source;
-    }
+    code.textContent = this.source;
+    if (hljs) colour(code, this.source, this.lang, hljs);
+    else void loadHljs().then((lib) => colour(code, this.source, this.lang, lib));
     pre.appendChild(code);
     wrapper.appendChild(pre);
     return blockShell(wrapper);
@@ -46,9 +57,9 @@ export function highlight(): InkFabPlugin {
     name: 'highlight',
     fencedLangs: [
       {
-        // Predicate, not a list: highlight.js resolves aliases (js, ts, py…)
-        // dynamically, so enumerating languages up front would miss them.
-        lang: (lang) => lang !== '' && Boolean(hljs.getLanguage(lang)),
+        // Every name and alias highlight.js knows (js, ts, py…), listed ahead
+        // of time so deciding doesn't need the library itself.
+        lang: (lang) => HLJS_LANGUAGES.has(lang),
         toWidget: (body, lang) =>
           body.length > 0 ? new HighlightedCodeWidget(body, lang) : null,
       },

@@ -1,5 +1,4 @@
 import { WidgetType } from '@codemirror/view';
-import mermaidLib from 'mermaid';
 import type { InkFabPlugin } from './types';
 import { blockShell } from './lib/block-shell';
 
@@ -7,6 +6,11 @@ import { blockShell } from './lib/block-shell';
 // instead of taking the editor down.
 
 let mermaidIdCounter = 0;
+
+// Mermaid is most of the app's code, so it loads the first time a diagram is
+// shown rather than with every window. Diagrams already render asynchronously.
+let loading: Promise<typeof import('mermaid').default> | null = null;
+const loadMermaid = () => (loading ??= import('mermaid').then((m) => m.default));
 
 // Mermaid bakes its palette into the rendered SVG, so the widget carries the
 // theme it was rendered with: after a theme switch the editor reconfigures,
@@ -35,14 +39,16 @@ class MermaidWidget extends WidgetType {
     wrapper.className = 'cm-mermaid-block';
     wrapper.textContent = this.source; // placeholder while rendering
     const id = `cm-mermaid-${++mermaidIdCounter}`;
-    mermaidLib.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme: this.theme as 'neutral',
-      fontFamily: 'var(--font-sans)',
-    });
-    mermaidLib
-      .render(id, this.source)
+    loadMermaid()
+      .then((mermaidLib) => {
+        mermaidLib.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          theme: this.theme as 'neutral',
+          fontFamily: 'var(--font-sans)',
+        });
+        return mermaidLib.render(id, this.source);
+      })
       .then(({ svg, bindFunctions }) => {
         wrapper.innerHTML = svg;
         bindFunctions?.(wrapper);

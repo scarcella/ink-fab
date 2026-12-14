@@ -16,6 +16,8 @@ export interface NodeRenderer {
 
 export interface ScanRenderer {
   pattern: RegExp;
+  /** Matches can span lines (e.g. `$$…$$`); the runtime then scans the whole document. */
+  multiline?: boolean;
   render: (m: RegExpExecArray, ctx: PluginContext) => Range<Decoration>[] | null;
 }
 
