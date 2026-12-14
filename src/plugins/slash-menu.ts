@@ -1,13 +1,14 @@
 import {
   autocompletion,
+  completionStatus,
   type CompletionContext,
   type CompletionResult,
 } from '@codemirror/autocomplete';
 import { syntaxTree } from '@codemirror/language';
-import { EditorView } from '@codemirror/view';
-import type { EditorState } from '@codemirror/state';
+import { EditorView, keymap } from '@codemirror/view';
+import { Prec, type EditorState } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
-import type { InkFabPlugin } from './types';
+import type { Command, InkFabPlugin } from './types';
 import { commandsFacet, formatKey } from './lib/commands';
 
 // Typing `/` at the start of a line or after a space opens a menu of every
@@ -26,33 +27,62 @@ function inCode(state: EditorState, pos: number) {
   return false;
 }
 
-function slashSource(ctx: CompletionContext): CompletionResult | null {
-  const m = ctx.matchBefore(/\/\w*/);
+// The `/query` ending at pos and the commands it matches, or null.
+function slashQuery(state: EditorState, pos: number) {
+  const line = state.doc.lineAt(pos);
+  const m = /(?:^|\s)(\/\w*)$/.exec(state.sliceDoc(line.from, pos));
   if (!m) return null;
-  const lineStart = ctx.state.doc.lineAt(m.from).from;
-  if (m.from > lineStart && !/\s/.test(ctx.state.sliceDoc(m.from - 1, m.from))) return null;
-  if (inCode(ctx.state, m.from)) return null;
+  const from = pos - m[1].length;
+  if (inCode(state, from)) return null;
 
   // Match the start of any word in the name or its aliases: "/todo", "/h2".
-  const q = ' ' + m.text.slice(1).toLowerCase();
-  const commands = ctx.state
+  const q = ' ' + m[1].slice(1).toLowerCase();
+  const commands = state
     .facet(commandsFacet)
     .filter((c) => [c.name, ...(c.aliases ?? [])].some((w) => (' ' + w.toLowerCase()).includes(q)));
-  if (!commands.length) return null;
+  return commands.length ? { from, commands } : null;
+}
 
+function runCommand(view: EditorView, command: Command, from: number, to: number) {
+  view.dispatch({ changes: { from, to }, userEvent: 'delete.slash' });
+  command.run(view);
+}
+
+function slashSource(ctx: CompletionContext): CompletionResult | null {
+  const hit = slashQuery(ctx.state, ctx.pos);
+  if (!hit) return null;
   return {
-    from: m.from,
+    from: hit.from,
     filter: false, // we filtered above, aliases included
-    options: commands.map((c) => ({
+    options: hit.commands.map((c) => ({
       label: c.name,
       detail: c.key ? formatKey(c.key) : undefined,
-      apply: (view: EditorView, _completion: unknown, from: number, to: number) => {
-        view.dispatch({ changes: { from, to }, userEvent: 'delete.slash' });
-        c.run(view);
-      },
+      apply: (view: EditorView, _completion: unknown, from: number, to: number) =>
+        runCommand(view, c, from, to),
     })),
   };
 }
+
+// After each keystroke the menu re-queries, and until that lands it ignores
+// Enter, which then falls through as a newline: a quick "/todo⏎" would leave
+// "/todo" behind. While that refresh is pending, Enter runs the top match for
+// what's typed now, exactly what the refreshed menu would have offered.
+const enterWhileRefreshing = Prec.highest(
+  keymap.of([
+    {
+      key: 'Enter',
+      run: (view) => {
+        if (completionStatus(view.state) !== 'pending') return false;
+        const sel = view.state.selection.main;
+        if (!sel.empty) return false;
+        const hit = slashQuery(view.state, sel.head);
+        if (!hit) return false;
+        runCommand(view, hit.commands[0], hit.from, sel.head);
+        return true;
+      },
+    },
+  ])
+);
 
 const menuTheme = EditorView.theme({
   '.cm-tooltip.cm-tooltip-autocomplete': {
@@ -100,6 +130,7 @@ export function slashMenu(): InkFabPlugin {
         activateOnTypingDelay: 0,
         interactionDelay: 0,
       }),
+      enterWhileRefreshing,
       menuTheme,
     ],
   };
