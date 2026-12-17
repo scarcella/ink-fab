@@ -97,6 +97,10 @@ type TabState = {
   filePath: string | null;
   source: string;
   dirty: boolean;
+  /** The file's text as last read or written, to spot changes made elsewhere. */
+  disk: string | null;
+  /** The file changed elsewhere while this tab had unsaved edits. */
+  conflict: boolean;
 };
 
 let nextTabId = 1;
@@ -105,10 +109,15 @@ const makeTab = (partial: Partial<TabState> = {}): TabState => ({
   filePath: null,
   source: '',
   dirty: false,
+  disk: null,
+  conflict: false,
   ...partial,
 });
 
 const initialTab = makeTab({ source: WELCOME });
+
+const readIfExists = (filePath: string) =>
+  window.inkfab.readFile(filePath).catch(() => null);
 
 const tabName = (tab: TabState) =>
   tab.filePath ? tab.filePath.split(/[\\/]/).pop() : 'Untitled';
@@ -268,10 +277,18 @@ export default function App() {
       const tab = tabsRef.current.find((t) => t.id === id);
       if (!tab) return false;
       const target = forceDialog ? null : tab.filePath;
+      // Never silently overwrite a version saved by another device or app.
+      if (target && tab.disk !== null) {
+        const onDisk = await readIfExists(target);
+        if (onDisk !== null && onDisk !== tab.disk) {
+          updateTab(id, { conflict: true });
+          return false;
+        }
+      }
       const toWrite = applySaveTransforms(tab.source, tab.filePath ?? '', plugins);
       const saved = await window.inkfab.saveFile(target, toWrite);
       if (!saved) return false;
-      updateTab(id, { filePath: saved, dirty: false });
+      updateTab(id, { filePath: saved, dirty: false, disk: toWrite, conflict: false });
       return true;
     },
     [updateTab]
@@ -299,11 +316,55 @@ export default function App() {
         return;
       }
       const cleaned = applyOpenTransforms(content, filePath, plugins);
-      const tab = makeTab({ filePath, source: cleaned, dirty: cleaned !== content });
+      const tab = makeTab({ filePath, source: cleaned, dirty: cleaned !== content, disk: content });
       setTabsNow([...tabsRef.current, tab]);
       showTab(tab.id);
     },
     [setTabsNow, showTab]
+  );
+
+  // Notes can change underneath us: iCloud Drive syncing an edit from the
+  // phone, git, another editor. A tab without unsaved edits quietly takes the
+  // new text; one with edits keeps them and asks (see resolveConflict).
+  const checkDisk = useCallback(async () => {
+    for (const { id, filePath } of tabsRef.current) {
+      if (!filePath) continue;
+      const onDisk = await readIfExists(filePath);
+      const tab = tabsRef.current.find((t) => t.id === id); // may have changed meanwhile
+      if (onDisk === null || !tab || tab.filePath !== filePath || onDisk === tab.disk) continue;
+      if (tab.dirty) {
+        if (!tab.conflict) updateTab(id, { conflict: true });
+      } else {
+        const cleaned = applyOpenTransforms(onDisk, filePath, plugins);
+        updateTab(id, { source: cleaned, disk: onDisk, dirty: cleaned !== onDisk });
+      }
+    }
+  }, [updateTab]);
+
+  useEffect(() => {
+    const check = () => void checkDisk();
+    window.addEventListener('focus', check);
+    const offChanged = window.inkfab.onFolderChanged(check);
+    return () => {
+      window.removeEventListener('focus', check);
+      offChanged();
+    };
+  }, [checkDisk]);
+
+  const resolveConflict = useCallback(
+    async (id: number, keep: 'mine' | 'theirs') => {
+      const tab = tabsRef.current.find((t) => t.id === id);
+      if (!tab?.filePath) return;
+      const onDisk = await readIfExists(tab.filePath);
+      if (onDisk === null || keep === 'mine') {
+        // Saving now overwrites the other version, on purpose.
+        updateTab(id, { conflict: false, disk: onDisk });
+        return;
+      }
+      const cleaned = applyOpenTransforms(onDisk, tab.filePath, plugins);
+      updateTab(id, { source: cleaned, disk: onDisk, dirty: cleaned !== onDisk, conflict: false });
+    },
+    [updateTab]
   );
 
   const handleOpen = useCallback(async () => {
@@ -493,6 +554,15 @@ export default function App() {
                   if (focusedRef.current !== i) setPanesNow(panesRef.current, i);
                 }}
               >
+                {tab?.conflict && (
+                  <div className="conflict-bar" role="alert">
+                    <span>This note was changed elsewhere while you were editing it.</span>
+                    <button onClick={() => void resolveConflict(tab.id, 'mine')}>Keep mine</button>
+                    <button onClick={() => void resolveConflict(tab.id, 'theirs')}>
+                      Use the other version
+                    </button>
+                  </div>
+                )}
                 {tab ? (
                   <Editor
                     key={tab.id}
