@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Compartment, EditorState } from '@codemirror/state';
+import { Compartment, EditorState, Transaction } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import {
@@ -140,17 +140,24 @@ export default function Editor({ value, filePath, rawMode, theme, onChange, onOp
     const view = viewRef.current;
     if (!view) return;
     const current = view.state.doc.toString();
-    if (current !== value) {
-      isSyncingExternalValueRef.current = true;
-      view.dispatch({
-        changes: { from: 0, to: current.length, insert: value },
-        selection: { anchor: 0 },
-      });
-      isSyncingExternalValueRef.current = false;
-      // A freshly opened document should land without a caret (and without
-      // revealing the heading marks under it) until the user clicks or types.
-      if (view.hasFocus) view.contentDOM.blur();
-    }
+    if (current === value) return;
+    // The text was replaced from outside (the file changed on disk). Swap only
+    // the part that differs so the caret, scroll and undo history survive.
+    let start = 0;
+    const max = Math.min(current.length, value.length);
+    while (start < max && current.charCodeAt(start) === value.charCodeAt(start)) start++;
+    let end = 0;
+    while (
+      end < max - start &&
+      current.charCodeAt(current.length - 1 - end) === value.charCodeAt(value.length - 1 - end)
+    )
+      end++;
+    isSyncingExternalValueRef.current = true;
+    view.dispatch({
+      changes: { from: start, to: current.length - end, insert: value.slice(start, value.length - end) },
+      annotations: Transaction.addToHistory.of(false),
+    });
+    isSyncingExternalValueRef.current = false;
   }, [value]);
 
   useEffect(() => {

@@ -258,7 +258,32 @@ html, body, #root {
   flex: 1 1 0;
   min-width: 0;
   display: flex;
+  flex-direction: column;
 }
+.pane > .editor-host { min-height: 0; }
+/* Shown when the open note changed on disk while it had unsaved edits. */
+.conflict-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  color: var(--fg);
+  background: var(--bg-sunken);
+  border-bottom: 1px solid var(--border-soft);
+}
+.conflict-bar span { flex: 1; }
+.conflict-bar button {
+  font: inherit;
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+.conflict-bar button:hover { background: var(--bg); }
 .pane + .pane { border-left: 1px solid var(--border-soft); }
 .pane-empty {
   flex: 1;
